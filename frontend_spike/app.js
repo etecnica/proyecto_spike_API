@@ -19,6 +19,8 @@ let pedidos = storage.load('si_pedidos', []);
 let notifications = storage.load('si_notifications', []);
 let session = storage.load('si_session', null);
 let cart = [];
+let currentView = 'home';
+let lastViewedProduct = null;
 
 const main = document.getElementById('content');
 const messages = document.getElementById('messages');
@@ -44,6 +46,33 @@ function saveLocalData(){
   storage.save('si_pedidos', pedidos);
   storage.save('si_notifications', notifications);
   storage.save('si_session', session);
+}
+
+function isAdmin(){
+  if(!session || !session.role) return false;
+  const rol = String(session.role).toLowerCase().trim();
+  return rol === "admin" || rol === "administrador";
+}
+
+function renderAdminNav(){
+  mainNav.querySelectorAll('.admin-only').forEach(el => el.remove());
+
+  if(!isAdmin()) return;
+
+  const btnProductos = document.createElement('button');
+  btnProductos.textContent = 'Admin Productos';
+  btnProductos.className = 'admin-only';
+  btnProductos.setAttribute('data-view', 'admin-products');
+  btnProductos.addEventListener('click', () => navigateTo('admin-products'));
+
+  const btnClientes = document.createElement('button');
+  btnClientes.textContent = 'Admin Clientes';
+  btnClientes.className = 'admin-only';
+  btnClientes.setAttribute('data-view', 'admin-clients');
+  btnClientes.addEventListener('click', () => navigateTo('admin-clients'));
+
+  mainNav.insertBefore(btnProductos, userArea);
+  mainNav.insertBefore(btnClientes, userArea);
 }
 
 async function cargarProductos(){
@@ -109,7 +138,6 @@ function renderUserArea(){
 
     userArea.appendChild(span);
     userArea.appendChild(btn);
-
   }else{
     const btn = document.createElement('button');
     btn.className = 'btn';
@@ -120,9 +148,9 @@ function renderUserArea(){
 
     userArea.appendChild(btn);
   }
-}
 
-let currentView = 'home';
+  renderAdminNav();
+}
 
 function setActiveNav(view){
   mainNav.querySelectorAll('button[data-view]').forEach(b => {
@@ -152,8 +180,420 @@ function renderView(view){
   else if(view === 'catalog') renderCatalog();
   else if(view === 'orders') renderPedidos();
   else if(view === 'notifications') renderNotifications();
+  else if(view === 'admin-products') renderAdminProducts();
+  else if(view === 'admin-clients') renderAdminClients();
   else main.innerHTML = '<div class="card"><h3>En construcción</h3></div>';
 }
+
+/* ======================================================
+   MÓDULO ADMINISTRADOR - PRODUCTOS
+   ====================================================== */
+
+function renderAdminProducts(){
+  if(!isAdmin()){
+    showMessage('Acceso restringido al administrador','error');
+    navigateTo('home');
+    return;
+  }
+
+  const el = document.createElement('div');
+  el.className = 'card';
+
+  el.innerHTML = `
+    <h3>Administrar Productos</h3>
+    <p class="small">
+      Este módulo permite gestionar el CRUD de productos desde la interfaz,
+      consumiendo la API REST de Spike Investments.
+    </p>
+
+    <div style="margin-top:16px">
+      <h4 style="margin-bottom:10px;color:#5A189A;">Registrar / Editar producto</h4>
+
+      <input type="hidden" id="admin-product-id" />
+
+      <label>Nombre</label>
+      <input type="text" id="admin-product-name" />
+
+      <label>Descripción</label>
+      <input type="text" id="admin-product-description" />
+
+      <label>Precio</label>
+      <input type="number" id="admin-product-price" />
+
+      <label>Stock</label>
+      <input type="number" id="admin-product-stock" />
+
+      <label>Categoría</label>
+      <input type="text" id="admin-product-category" />
+
+      <div class="btn-row" style="margin-top:12px">
+        <button class="btn" id="btnSaveProduct">Guardar producto</button>
+        <button class="btn secondary" id="btnClearProduct">Limpiar</button>
+      </div>
+    </div>
+
+    <div style="margin-top:24px">
+      <h4 style="margin-bottom:10px;color:#5A189A;">Lista de productos</h4>
+      <div id="adminProductsList" class="small">Cargando productos...</div>
+    </div>
+  `;
+
+  main.appendChild(el);
+
+  cargarAdminProductos();
+
+  document.getElementById('btnSaveProduct').addEventListener('click', guardarProductoAdmin);
+  document.getElementById('btnClearProduct').addEventListener('click', limpiarFormularioProducto);
+}
+
+async function cargarAdminProductos(){
+  const contenedor = document.getElementById('adminProductsList');
+  if(!contenedor) return;
+
+  contenedor.innerHTML = 'Cargando productos...';
+
+  try{
+    const respuesta = await fetch(`${API_URL}/productos`);
+    const data = await respuesta.json();
+
+    if(!respuesta.ok){
+      contenedor.innerHTML = 'Error al cargar productos';
+      return;
+    }
+
+    if(!data.length){
+      contenedor.innerHTML = 'No hay productos registrados';
+      return;
+    }
+
+    contenedor.innerHTML = data.map(p => `
+      <div class="card" style="margin-bottom:10px;padding:12px">
+        <div><strong>${escapeHtml(p.nombre)}</strong></div>
+        <div class="small">${escapeHtml(p.descripcion || '')}</div>
+        <div class="small">
+          Precio: $${Number(p.precio || 0).toFixed(2)} |
+          Stock: ${p.stock} |
+          Categoría: ${escapeHtml(p.categoria || '')}
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn btn-edit-product" data-id="${p.id}">Editar</button>
+          <button class="btn secondary btn-delete-product" data-id="${p.id}">Eliminar</button>
+        </div>
+      </div>
+    `).join('');
+
+    contenedor.querySelectorAll('.btn-edit-product').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id');
+        const producto = data.find(p => String(p.id) === String(id));
+        if(producto){
+          editarProductoAdmin(producto);
+        }
+      });
+    });
+
+    contenedor.querySelectorAll('.btn-delete-product').forEach(btn => {
+      btn.addEventListener('click', () => {
+        eliminarProductoAdmin(btn.getAttribute('data-id'));
+      });
+    });
+
+  }catch(error){
+    console.error('Error cargando productos admin:', error);
+    contenedor.innerHTML = 'Error de conexión con el servidor';
+  }
+}
+
+function editarProductoAdmin(producto){
+  document.getElementById('admin-product-id').value = producto.id;
+  document.getElementById('admin-product-name').value = producto.nombre || '';
+  document.getElementById('admin-product-description').value = producto.descripcion || '';
+  document.getElementById('admin-product-price').value = Number(producto.precio || 0);
+  document.getElementById('admin-product-stock').value = Number(producto.stock || 0);
+  document.getElementById('admin-product-category').value = producto.categoria || '';
+  showMessage('Producto cargado para edición','ok');
+}
+
+function limpiarFormularioProducto(){
+  document.getElementById('admin-product-id').value = '';
+  document.getElementById('admin-product-name').value = '';
+  document.getElementById('admin-product-description').value = '';
+  document.getElementById('admin-product-price').value = '';
+  document.getElementById('admin-product-stock').value = '';
+  document.getElementById('admin-product-category').value = '';
+}
+
+async function guardarProductoAdmin(){
+  const id = document.getElementById('admin-product-id').value.trim();
+  const nombre = document.getElementById('admin-product-name').value.trim();
+  const descripcion = document.getElementById('admin-product-description').value.trim();
+  const precio = Number(document.getElementById('admin-product-price').value);
+  const stock = Number(document.getElementById('admin-product-stock').value);
+  const categoria = document.getElementById('admin-product-category').value.trim();
+
+  if(!nombre || !descripcion || !categoria || isNaN(precio) || isNaN(stock)){
+    showMessage('Completa todos los campos del producto','error');
+    return;
+  }
+
+  const payload = { nombre, descripcion, precio, stock, categoria };
+
+  try{
+    let respuesta;
+
+    if(id){
+      respuesta = await fetch(`${API_URL}/productos/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    }else{
+      respuesta = await fetch(`${API_URL}/productos`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    }
+
+    const data = await respuesta.json();
+
+    if(!respuesta.ok){
+      showMessage(data.error || 'No se pudo guardar el producto','error');
+      return;
+    }
+
+    showMessage(data.mensaje || 'Producto guardado correctamente','ok');
+    limpiarFormularioProducto();
+    cargarAdminProductos();
+    cargarProductos();
+
+  }catch(error){
+    console.error('Error guardando producto:', error);
+    showMessage('Error de conexión con el servidor','error');
+  }
+}
+
+async function eliminarProductoAdmin(id){
+  const confirmar = confirm(`¿Deseas eliminar el producto con id ${id}?`);
+  if(!confirmar) return;
+
+  try{
+    const respuesta = await fetch(`${API_URL}/productos/${id}`, {
+      method: 'DELETE'
+    });
+
+    const data = await respuesta.json();
+
+    if(!respuesta.ok){
+      showMessage(data.error || 'No se pudo eliminar el producto','error');
+      return;
+    }
+
+    showMessage(data.mensaje || 'Producto eliminado correctamente','ok');
+    cargarAdminProductos();
+    cargarProductos();
+
+  }catch(error){
+    console.error('Error eliminando producto:', error);
+    showMessage('Error de conexión con el servidor','error');
+  }
+}
+
+/* ======================================================
+   MÓDULO ADMINISTRADOR - CLIENTES
+   ====================================================== */
+
+function renderAdminClients(){
+  if(!isAdmin()){
+    showMessage('Acceso restringido al administrador','error');
+    navigateTo('home');
+    return;
+  }
+
+  const el = document.createElement('div');
+  el.className = 'card';
+
+  el.innerHTML = `
+    <h3>Administrar Clientes</h3>
+    <p class="small">
+      Este módulo permite consultar, editar y eliminar clientes desde la interfaz,
+      consumiendo la API REST de Spike Investments.
+    </p>
+
+    <div style="margin-top:16px">
+      <h4 style="margin-bottom:10px;color:#5A189A;">Editar cliente</h4>
+
+      <input type="hidden" id="admin-client-id" />
+
+      <label>Nombre</label>
+      <input type="text" id="admin-client-name" />
+
+      <label>Correo</label>
+      <input type="email" id="admin-client-email" />
+
+      <label>Dirección de entrega</label>
+      <input type="text" id="admin-client-address" />
+
+      <div class="btn-row" style="margin-top:12px">
+        <button class="btn" id="btnSaveClient">Guardar cliente</button>
+        <button class="btn secondary" id="btnClearClient">Limpiar</button>
+      </div>
+    </div>
+
+    <div style="margin-top:24px">
+      <h4 style="margin-bottom:10px;color:#5A189A;">Lista de clientes</h4>
+      <div id="adminClientsList" class="small">Cargando clientes...</div>
+    </div>
+  `;
+
+  main.appendChild(el);
+
+  cargarAdminClientes();
+
+  document.getElementById('btnSaveClient').addEventListener('click', guardarClienteAdmin);
+  document.getElementById('btnClearClient').addEventListener('click', limpiarFormularioCliente);
+}
+
+async function cargarAdminClientes(){
+  const contenedor = document.getElementById('adminClientsList');
+  if(!contenedor) return;
+
+  contenedor.innerHTML = 'Cargando clientes...';
+
+  try{
+    const respuesta = await fetch(`${API_URL}/clientes`);
+    const data = await respuesta.json();
+
+    if(!respuesta.ok){
+      contenedor.innerHTML = 'Error al cargar clientes';
+      return;
+    }
+
+    if(!data.length){
+      contenedor.innerHTML = 'No hay clientes registrados';
+      return;
+    }
+
+    contenedor.innerHTML = data.map(c => `
+      <div class="card" style="margin-bottom:10px;padding:12px">
+        <div><strong>${escapeHtml(c.nombre)}</strong></div>
+        <div class="small">${escapeHtml(c.correo || '')}</div>
+        <div class="small">
+          Dirección: ${escapeHtml(c.direccionEntrega || '')} |
+          Rol: ${escapeHtml(c.rol || '')}
+        </div>
+        <div class="btn-row" style="margin-top:10px">
+          <button class="btn btn-edit-client" data-id="${c.id}">Editar</button>
+          <button class="btn secondary btn-delete-client" data-id="${c.id}">Eliminar</button>
+        </div>
+      </div>
+    `).join('');
+
+    contenedor.querySelectorAll('.btn-edit-client').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-id');
+        const cliente = data.find(c => String(c.id) === String(id));
+        if(cliente){
+          editarClienteAdmin(cliente);
+        }
+      });
+    });
+
+    contenedor.querySelectorAll('.btn-delete-client').forEach(btn => {
+      btn.addEventListener('click', () => {
+        eliminarClienteAdmin(btn.getAttribute('data-id'));
+      });
+    });
+
+  }catch(error){
+    console.error('Error cargando clientes admin:', error);
+    contenedor.innerHTML = 'Error de conexión con el servidor';
+  }
+}
+
+function editarClienteAdmin(cliente){
+  document.getElementById('admin-client-id').value = cliente.id;
+  document.getElementById('admin-client-name').value = cliente.nombre || '';
+  document.getElementById('admin-client-email').value = cliente.correo || '';
+  document.getElementById('admin-client-address').value = cliente.direccionEntrega || '';
+  showMessage('Cliente cargado para edición','ok');
+}
+
+function limpiarFormularioCliente(){
+  document.getElementById('admin-client-id').value = '';
+  document.getElementById('admin-client-name').value = '';
+  document.getElementById('admin-client-email').value = '';
+  document.getElementById('admin-client-address').value = '';
+}
+
+async function guardarClienteAdmin(){
+  const id = document.getElementById('admin-client-id').value.trim();
+  const nombre = document.getElementById('admin-client-name').value.trim();
+  const correo = document.getElementById('admin-client-email').value.trim();
+  const direccionEntrega = document.getElementById('admin-client-address').value.trim();
+
+  if(!nombre || !correo || !direccionEntrega){
+    showMessage('Completa todos los campos del cliente','error');
+    return;
+  }
+
+  if(!id){
+    showMessage('Selecciona primero un cliente de la lista para editarlo','error');
+    return;
+  }
+
+  try{
+    const respuesta = await fetch(`${API_URL}/clientes/${id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nombre, correo, direccionEntrega })
+    });
+
+    const data = await respuesta.json();
+
+    if(!respuesta.ok){
+      showMessage(data.error || 'No se pudo guardar el cliente','error');
+      return;
+    }
+
+    showMessage(data.mensaje || 'Cliente actualizado correctamente','ok');
+    limpiarFormularioCliente();
+    cargarAdminClientes();
+
+  }catch(error){
+    console.error('Error guardando cliente:', error);
+    showMessage('Error de conexión con el servidor','error');
+  }
+}
+
+async function eliminarClienteAdmin(id){
+  const confirmar = confirm(`¿Deseas eliminar el cliente con id ${id}?`);
+  if(!confirmar) return;
+
+  try{
+    const respuesta = await fetch(`${API_URL}/clientes/${id}`, {
+      method: 'DELETE'
+    });
+
+    const data = await respuesta.json();
+
+    if(!respuesta.ok){
+      showMessage(data.error || 'No se pudo eliminar el cliente','error');
+      return;
+    }
+
+    showMessage(data.mensaje || 'Cliente eliminado correctamente','ok');
+    cargarAdminClientes();
+
+  }catch(error){
+    console.error('Error eliminando cliente:', error);
+    showMessage('Error de conexión con el servidor','error');
+  }
+}
+
+/* ======================================================
+   VISTAS GENERALES
+   ====================================================== */
 
 function renderHome(){
   const el = document.createElement('div');
@@ -245,8 +685,6 @@ function renderCatalog(){
     });
   });
 }
-
-let lastViewedProduct = null;
 
 function renderProductDetail(id){
   const p = products.find(x => String(x.id) === String(id)) ||
@@ -539,7 +977,10 @@ function renderNotifications(){
   `).join('');
 }
 
-/* ---------- LOGIN ---------- */
+/* ======================================================
+   LOGIN
+   ====================================================== */
+
 document.getElementById('btnLogin').addEventListener('click', async () => {
   const email = document.getElementById('login-email').value.trim();
   const pass = document.getElementById('login-pass').value;
@@ -587,7 +1028,10 @@ document.getElementById('btnLogin').addEventListener('click', async () => {
   }
 });
 
-/* ---------- REGISTER ---------- */
+/* ======================================================
+   REGISTRO
+   ====================================================== */
+
 document.getElementById('btnShowRegister').addEventListener('click', () => {
   loginForm.classList.add('hidden');
   registerForm.classList.remove('hidden');
@@ -634,11 +1078,12 @@ document.getElementById('btnRegister').addEventListener('click', async () => {
     }
 
     showMessage("Cuenta creada correctamente en MySQL", "ok");
-     document.getElementById('reg-name').value = "";
-     document.getElementById('reg-last').value = "";
-     document.getElementById('reg-email').value = "";
-     document.getElementById('reg-pass').value = "";
-     document.getElementById('reg-dob').value = "";
+
+    document.getElementById('reg-name').value = "";
+    document.getElementById('reg-last').value = "";
+    document.getElementById('reg-email').value = "";
+    document.getElementById('reg-pass').value = "";
+    document.getElementById('reg-dob').value = "";
 
     loginForm.classList.remove('hidden');
     registerForm.classList.add('hidden');
@@ -648,6 +1093,10 @@ document.getElementById('btnRegister').addEventListener('click', async () => {
     showMessage("Error de conexión con el servidor", "error");
   }
 });
+
+/* ======================================================
+   UTILIDADES
+   ====================================================== */
 
 function escapeHtml(s){
   return (s || '').toString().replace(/[&<>"']/g, m => ({
@@ -659,7 +1108,10 @@ function escapeHtml(s){
   })[m]);
 }
 
-/* ---------- INICIO ---------- */
+/* ======================================================
+   INICIO DE LA APLICACIÓN
+   ====================================================== */
+
 renderUserArea();
 renderCart();
 navigateTo('home');
